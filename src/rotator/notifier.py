@@ -20,7 +20,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from .utils.aws_clients import get_client
+from ..utils.aws_clients import get_client
 
 logger = logging.getLogger(__name__)
 
