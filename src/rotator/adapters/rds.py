@@ -79,8 +79,22 @@ class RDSUserAdapter(TargetAdapter):
     Requires psycopg2-binary (Postgres) or pymysql (MySQL) in the Lambda layer.
     """
 
+    def __init__(self) -> None:
+        self._current: dict[str, Any] | None = None
+
     def generate_secret(self, current: dict[str, Any]) -> dict[str, Any]:
+        # Remember the working credentials: the database still accepts the
+        # old password until ALTER USER runs, so that is what we connect with.
+        self._current = current
         return {**current, "password": _generate_password()}
+
+    def _connect_password(self, new_secret: dict[str, Any]) -> str:
+        if self._current is None or "password" not in self._current:
+            raise ValueError(
+                "Current credentials are required to connect; "
+                "call generate_secret() before update_target()."
+            )
+        return self._current["password"]
 
     def update_target(self, new_secret: dict[str, Any]) -> None:
         engine = new_secret.get("engine", "postgres").lower()
@@ -94,6 +108,7 @@ class RDSUserAdapter(TargetAdapter):
     def _rotate_postgres(self, secret: dict[str, Any]) -> None:
         try:
             import psycopg2
+            from psycopg2 import sql
         except ImportError:
             raise RuntimeError(
                 "psycopg2-binary is required for Postgres rotation. "
@@ -104,15 +119,19 @@ class RDSUserAdapter(TargetAdapter):
             port=secret.get("port", 5432),
             dbname=secret["dbname"],
             user=secret["username"],
-            password=secret["password"],
+            password=self._connect_password(secret),
             connect_timeout=5,
             sslmode="require",
         )
         try:
             with conn.cursor() as cur:
+                # The username is an identifier, not a string literal, so it
+                # must be quoted with sql.Identifier rather than bound as %s.
                 cur.execute(
-                    "ALTER USER %s WITH PASSWORD %s",
-                    (secret["username"], secret["password"]),
+                    sql.SQL("ALTER USER {} WITH PASSWORD %s").format(
+                        sql.Identifier(secret["username"])
+                    ),
+                    (secret["password"],),
                 )
             conn.commit()
             logger.info("Postgres user password updated for %s", secret["username"])
@@ -132,7 +151,7 @@ class RDSUserAdapter(TargetAdapter):
             port=secret.get("port", 3306),
             db=secret["dbname"],
             user=secret["username"],
-            password=secret["password"],
+            password=self._connect_password(secret),
             connect_timeout=5,
             ssl={"ssl": True},
         )
