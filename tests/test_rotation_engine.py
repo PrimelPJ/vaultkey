@@ -55,8 +55,12 @@ class TestRotationEngine:
 
         assert result.success is True
         assert result.skipped is False
-        sm.put_secret_value.assert_called_once()
-        call_args = sm.put_secret_value.call_args[1]
+        # Saved once as AWSPENDING (before the target changes), once as current.
+        assert sm.put_secret_value.call_count == 2
+        pending, final = (c[1] for c in sm.put_secret_value.call_args_list)
+        assert pending["VersionStages"] == ["AWSPENDING"]
+        assert "VersionStages" not in final
+        call_args = final
         new_secret = json.loads(call_args["SecretString"])
         assert new_secret["api_key"] != "old-key"
         assert new_secret["service"] == "test-service"
@@ -103,6 +107,46 @@ class TestRotationEngine:
 
         assert result.success is False
         assert "DenyPolicy" in result.message
+
+
+    def test_new_secret_is_kept_when_final_save_fails(self, mock_aws):
+        sm, sns = mock_aws
+        sm.describe_secret.return_value = {
+            "LastChangedDate": datetime.now(tz=timezone.utc) - timedelta(days=60)
+        }
+        sm.get_secret_value.return_value = {
+            "SecretString": json.dumps({"api_key": "old-key"})
+        }
+        # The pending save works, the final save fails.
+        sm.put_secret_value.side_effect = [None, Exception("Throttled")]
+
+        engine = RotationEngine(strategy="api_key")
+        engine.adapter.update_target = MagicMock()
+        result = engine.rotate("arn:aws:secretsmanager:us-east-1:123:secret:test")
+
+        assert result.success is False
+        assert "AWSPENDING" in result.message
+        engine.adapter.update_target.assert_called_once()
+        pending = sm.put_secret_value.call_args_list[0][1]
+        assert pending["VersionStages"] == ["AWSPENDING"]
+        sns.publish.assert_called_once()
+
+    def test_target_not_changed_if_pending_save_fails(self, mock_aws):
+        sm, _ = mock_aws
+        sm.describe_secret.return_value = {
+            "LastChangedDate": datetime.now(tz=timezone.utc) - timedelta(days=60)
+        }
+        sm.get_secret_value.return_value = {
+            "SecretString": json.dumps({"api_key": "old-key"})
+        }
+        sm.put_secret_value.side_effect = Exception("DenyPolicy")
+
+        engine = RotationEngine(strategy="api_key")
+        engine.adapter.update_target = MagicMock()
+        result = engine.rotate("arn:aws:secretsmanager:us-east-1:123:secret:test")
+
+        assert result.success is False
+        engine.adapter.update_target.assert_not_called()
 
 
 class TestLambdaHandler:

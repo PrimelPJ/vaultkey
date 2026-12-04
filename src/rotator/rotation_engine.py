@@ -90,10 +90,24 @@ class RotationEngine:
         try:
             current_secret = self._get_secret_value(secret_arn)
             new_secret = self.adapter.generate_secret(current_secret)
+            # Keep the new value in Secrets Manager before the target changes,
+            # so it cannot be lost if a later step fails.
+            self._put_secret_value(secret_arn, new_secret, stage="AWSPENDING")
             self.adapter.update_target(new_secret)
-            self._put_secret_value(secret_arn, new_secret)
         except Exception as exc:
             msg = f"Rotation failed: {exc}"
+            logger.exception(msg)
+            self.notifier.notify(secret_arn, success=False, message=msg)
+            return RotationResult(success=False, message=msg)
+
+        try:
+            self._put_secret_value(secret_arn, new_secret)
+        except Exception as exc:
+            msg = (
+                f"Rotation failed: the target was updated but saving the new "
+                f"value as current failed ({exc}). The new value is stored as "
+                f"AWSPENDING on {secret_arn}; promote it to AWSCURRENT."
+            )
             logger.exception(msg)
             self.notifier.notify(secret_arn, success=False, message=msg)
             return RotationResult(success=False, message=msg)
@@ -111,10 +125,16 @@ class RotationEngine:
         raw = resp.get("SecretString") or resp.get("SecretBinary", "{}")
         return json.loads(raw)
 
-    def _put_secret_value(self, secret_arn: str, value: dict[str, Any]) -> None:
+    def _put_secret_value(
+        self, secret_arn: str, value: dict[str, Any], stage: str | None = None
+    ) -> None:
+        kwargs: dict[str, Any] = {}
+        if stage:
+            kwargs["VersionStages"] = [stage]
         self.sm.put_secret_value(
             SecretId=secret_arn,
             SecretString=json.dumps(value),
+            **kwargs,
         )
 
     def _within_rotation_window(self, meta: dict[str, Any]) -> bool:
