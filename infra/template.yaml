@@ -16,7 +16,6 @@ Globals:
         AUDIT_TABLE: !Ref AuditTable
         SNS_TOPIC_ARN: !Ref RotationTopic
         ROTATION_WINDOW_HOURS: "24"
-        AWS_REGION: !Ref AWS::Region
 
 Parameters:
   RotationStrategy:
@@ -38,8 +37,8 @@ Resources:
     Type: AWS::Serverless::Function
     Properties:
       FunctionName: vaultkey-rotator
-      CodeUri: src/
-      Handler: rotator.handler.lambda_handler
+      CodeUri: ../
+      Handler: src.rotator.handler.lambda_handler
       Description: Rotates secrets in AWS Secrets Manager on a schedule.
       DeadLetterQueue:
         Type: SQS
