@@ -38,7 +38,13 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if not secret_arn:
         return _response(400, "secret_arn is required")
 
-    engine = RotationEngine(strategy=strategy)
+    try:
+        engine = RotationEngine(strategy=strategy)
+    except ValueError as exc:
+        # Unknown strategy: a bad request that retrying will never fix.
+        logger.error("Invalid rotation strategy: %s", exc)
+        return _response(400, str(exc))
+
     audit = AuditLogger(
         table_name=os.environ.get("AUDIT_TABLE", "vaultkey-audit"),
         request_id=context.aws_request_id,
