@@ -99,3 +99,13 @@ def test_environment_strategy_used_when_event_has_none(fakes, monkeypatch):
     monkeypatch.setenv("ROTATION_STRATEGY", "rds_master")
     handler.lambda_handler({"secret_arn": ARN}, CONTEXT)
     engine_cls.assert_called_once_with(strategy="rds_master")
+
+
+def test_unknown_strategy_returns_400_and_does_not_rotate(fakes):
+    engine_cls, engine, audit = fakes
+    engine_cls.side_effect = ValueError("Unknown strategy 'bogus'.")
+    resp = handler.lambda_handler({"secret_arn": ARN, "strategy": "bogus"}, CONTEXT)
+    assert resp["statusCode"] == 400
+    assert "Unknown strategy" in json.loads(resp["body"])["message"]
+    engine.rotate.assert_not_called()
+    audit.record.assert_not_called()
