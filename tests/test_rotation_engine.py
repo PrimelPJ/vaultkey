@@ -31,6 +31,16 @@ def mock_aws(mock_env):
         yield sm, sns
 
 
+def _current_version_age(sm, age, pending_age=None):
+    """Mock list_secret_version_ids: AWSCURRENT created `age` ago, optional AWSPENDING."""
+    now = datetime.now(tz=timezone.utc)
+    versions = [{"VersionId": "v-cur", "VersionStages": ["AWSCURRENT"], "CreatedDate": now - age}]
+    if pending_age is not None:
+        versions.append({"VersionId": "v-pend", "VersionStages": ["AWSPENDING"], "CreatedDate": now - pending_age})
+    sm.list_secret_version_ids.return_value = {"Versions": versions}
+    sm.describe_secret.return_value = {"LastChangedDate": now - min(age, pending_age or age)}
+
+
 class TestRotationEngine:
 
     def test_invalid_strategy_raises(self, mock_env):
@@ -43,9 +53,7 @@ class TestRotationEngine:
         current_secret = {"api_key": "old-key", "service": "test-service"}
 
         # Describe: no recent rotation
-        sm.describe_secret.return_value = {
-            "LastChangedDate": datetime.now(tz=timezone.utc) - timedelta(days=60)
-        }
+        _current_version_age(sm, timedelta(days=60))
         sm.get_secret_value.return_value = {
             "SecretString": json.dumps(current_secret)
         }
@@ -67,9 +75,7 @@ class TestRotationEngine:
 
     def test_skips_rotation_within_window(self, mock_aws):
         sm, _ = mock_aws
-        sm.describe_secret.return_value = {
-            "LastChangedDate": datetime.now(tz=timezone.utc) - timedelta(hours=1)
-        }
+        _current_version_age(sm, timedelta(hours=1))
 
         engine = RotationEngine(strategy="api_key")
         result = engine.rotate("arn:aws:secretsmanager:us-east-1:123:secret:recent")
@@ -77,6 +83,44 @@ class TestRotationEngine:
         assert result.success is True
         assert result.skipped is True
         sm.put_secret_value.assert_not_called()
+
+    def test_retry_after_failed_rotation_is_not_skipped(self, mock_aws):
+        # A failed rotation left a fresh AWSPENDING (so LastChangedDate is recent),
+        # but the current version is old. The retry must rotate, not skip.
+        sm, _ = mock_aws
+        _current_version_age(sm, timedelta(days=60), pending_age=timedelta(minutes=5))
+        sm.get_secret_value.return_value = {"SecretString": json.dumps({"api_key": "old-key"})}
+
+        engine = RotationEngine(strategy="api_key")
+        result = engine.rotate("arn:aws:secretsmanager:us-east-1:123:secret:retry")
+
+        assert result.skipped is False
+        assert result.success is True
+        assert sm.put_secret_value.call_count == 2
+
+    def test_no_current_version_rotates(self, mock_aws):
+        sm, _ = mock_aws
+        sm.list_secret_version_ids.return_value = {"Versions": []}
+        sm.describe_secret.return_value = {}
+        sm.get_secret_value.return_value = {"SecretString": json.dumps({"api_key": "k"})}
+
+        result = RotationEngine(strategy="api_key").rotate("arn:aws:secretsmanager:us-east-1:123:secret:new")
+
+        assert result.skipped is False
+
+    def test_current_version_found_on_later_page(self, mock_aws):
+        sm, _ = mock_aws
+        now = datetime.now(tz=timezone.utc)
+        sm.describe_secret.return_value = {}
+        sm.list_secret_version_ids.side_effect = [
+            {"Versions": [{"VersionStages": ["AWSPREVIOUS"], "CreatedDate": now - timedelta(days=90)}], "NextToken": "t"},
+            {"Versions": [{"VersionStages": ["AWSCURRENT"], "CreatedDate": now - timedelta(hours=2)}]},
+        ]
+
+        result = RotationEngine(strategy="api_key").rotate("arn:aws:secretsmanager:us-east-1:123:secret:paged")
+
+        assert result.skipped is True
+        assert sm.list_secret_version_ids.call_args_list[1][1]["NextToken"] == "t"
 
     def test_failure_on_describe_error(self, mock_aws):
         sm, sns = mock_aws
@@ -94,9 +138,7 @@ class TestRotationEngine:
 
     def test_failure_does_not_persist_secret(self, mock_aws):
         sm, _ = mock_aws
-        sm.describe_secret.return_value = {
-            "LastChangedDate": datetime.now(tz=timezone.utc) - timedelta(days=60)
-        }
+        _current_version_age(sm, timedelta(days=60))
         sm.get_secret_value.return_value = {
             "SecretString": json.dumps({"api_key": "old-key"})
         }
@@ -111,9 +153,7 @@ class TestRotationEngine:
 
     def test_new_secret_is_kept_when_final_save_fails(self, mock_aws):
         sm, sns = mock_aws
-        sm.describe_secret.return_value = {
-            "LastChangedDate": datetime.now(tz=timezone.utc) - timedelta(days=60)
-        }
+        _current_version_age(sm, timedelta(days=60))
         sm.get_secret_value.return_value = {
             "SecretString": json.dumps({"api_key": "old-key"})
         }
@@ -133,9 +173,7 @@ class TestRotationEngine:
 
     def test_target_not_changed_if_pending_save_fails(self, mock_aws):
         sm, _ = mock_aws
-        sm.describe_secret.return_value = {
-            "LastChangedDate": datetime.now(tz=timezone.utc) - timedelta(days=60)
-        }
+        _current_version_age(sm, timedelta(days=60))
         sm.get_secret_value.return_value = {
             "SecretString": json.dumps({"api_key": "old-key"})
         }

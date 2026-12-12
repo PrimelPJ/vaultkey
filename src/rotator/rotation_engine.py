@@ -5,8 +5,10 @@ Core rotation orchestration. Pulls the current secret, delegates
 credential generation and target update to the appropriate adapter,
 then writes the new value back to Secrets Manager.
 
-Idempotency: if the secret was rotated within ROTATION_WINDOW_HOURS,
-the engine skips rotation and returns a no-op result.
+Idempotency: if the AWSCURRENT version was created within
+ROTATION_WINDOW_HOURS, the engine skips rotation and returns a no-op
+result. LastChangedDate is not used: our own AWSPENDING write bumps it,
+so a failed rotation would look like a fresh one and retries would skip.
 """
 
 from __future__ import annotations
@@ -75,14 +77,22 @@ class RotationEngine:
         logger.info("Starting rotation for %s using %s", secret_arn, self.strategy)
 
         try:
-            meta = self._describe_secret(secret_arn)
+            self._describe_secret(secret_arn)
         except ClientError as exc:
             msg = f"Failed to describe secret: {exc}"
             logger.error(msg)
             self.notifier.notify(secret_arn, success=False, message=msg)
             return RotationResult(success=False, message=msg)
 
-        if self._within_rotation_window(meta):
+        try:
+            last_rotated = self._current_version_created(secret_arn)
+        except ClientError as exc:
+            msg = f"Failed to list secret versions: {exc}"
+            logger.error(msg)
+            self.notifier.notify(secret_arn, success=False, message=msg)
+            return RotationResult(success=False, message=msg)
+
+        if self._within_rotation_window(last_rotated):
             msg = f"Secret rotated within the last {self.window_hours}h; skipping."
             logger.info(msg)
             return RotationResult(success=True, message=msg, skipped=True)
@@ -137,12 +147,23 @@ class RotationEngine:
             **kwargs,
         )
 
-    def _within_rotation_window(self, meta: dict[str, Any]) -> bool:
-        last_changed = meta.get("LastChangedDate")
-        if not last_changed:
+    def _current_version_created(self, secret_arn: str) -> datetime | None:
+        """CreatedDate of the AWSCURRENT version, i.e. the last rotation that finished."""
+        kwargs: dict[str, Any] = {"SecretId": secret_arn}
+        while True:
+            page = self.sm.list_secret_version_ids(**kwargs)
+            for version in page.get("Versions", []):
+                if "AWSCURRENT" in version.get("VersionStages", []):
+                    return version.get("CreatedDate")
+            if not page.get("NextToken"):
+                return None
+            kwargs["NextToken"] = page["NextToken"]
+
+    def _within_rotation_window(self, last_rotated: datetime | None) -> bool:
+        if not last_rotated:
             return False
         cutoff = datetime.now(tz=timezone.utc) - timedelta(hours=self.window_hours)
-        return last_changed > cutoff
+        return last_rotated > cutoff
 
 
 # Recommended rotation intervals by secret type (seconds).
