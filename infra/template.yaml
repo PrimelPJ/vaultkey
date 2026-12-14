@@ -54,6 +54,7 @@ Resources:
                 - secretsmanager:GetSecretValue
                 - secretsmanager:PutSecretValue
                 - secretsmanager:DescribeSecret
+                - secretsmanager:ListSecretVersionIds
               Resource: "*"
             - Effect: Allow
               Action: sns:Publish
