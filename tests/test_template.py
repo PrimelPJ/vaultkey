@@ -27,3 +27,12 @@ def test_handler_module_imports_from_code_uri_root():
 def test_no_reserved_lambda_environment_variables():
     names = set(re.findall(r"^\s+([A-Z][A-Z0-9_]+):\s", _text(), re.M))
     assert not names & RESERVED
+
+
+def test_policy_allows_every_secrets_manager_call_the_engine_makes():
+    engine = (TEMPLATE.parents[1] / "src" / "rotator" / "rotation_engine.py").read_text()
+    calls = set(re.findall(r"self\.sm\.(\w+)\(", engine))
+    needed = {"secretsmanager:" + "".join(p.title() for p in c.split("_")) for c in calls}
+    allowed = set(re.findall(r"^\s*-\s*(secretsmanager:\w+)\s*$", _text(), re.M))
+    assert needed, "expected the engine to call Secrets Manager"
+    assert needed <= allowed, f"missing in template policy: {sorted(needed - allowed)}"
