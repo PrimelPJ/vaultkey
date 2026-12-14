@@ -45,7 +45,7 @@ vaultkey/
 │   └── template.yaml           # AWS SAM template
 ├── tests/
 │   ├── test_rotation_engine.py
-│   ├── test_rds_adapter.py
+│   ├── test_rds_user_adapter.py
 │   └── conftest.py
 ├── requirements.txt
 ├── requirements-dev.txt
@@ -114,9 +114,10 @@ The Lambda execution role needs:
 - `secretsmanager:GetSecretValue`
 - `secretsmanager:PutSecretValue`
 - `secretsmanager:DescribeSecret`
+- `secretsmanager:ListSecretVersionIds`
 - `sns:Publish`
 - `dynamodb:PutItem`
-- `rds-db:connect` (if using RDS adapter)
+- `rds:ModifyDBInstance` (only for the `rds_master` strategy)
 
 The SAM template provisions a least-privilege role automatically.
 
