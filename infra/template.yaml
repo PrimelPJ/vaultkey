@@ -24,6 +24,11 @@ Parameters:
     AllowedValues: [api_key, rds_master, rds_user]
     Description: Default rotation strategy when not specified in the event payload.
 
+  SecretArn:
+    Type: String
+    AllowedPattern: "arn:aws[a-z-]*:secretsmanager:.+"
+    Description: ARN of the secret the schedule rotates.
+
   RotationSchedule:
     Type: String
     Default: "rate(30 days)"
@@ -77,6 +82,7 @@ Resources:
           Properties:
             Schedule: !Ref RotationSchedule
             Description: Trigger periodic secret rotation
+            Input: !Sub '{"secret_arn": "${SecretArn}"}'
             Enabled: true
 
   # ── SNS Topic ────────────────────────────────────────────────────────────────

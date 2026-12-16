@@ -19,11 +19,12 @@ build:
 	sam build --template infra/template.yaml
 
 deploy: build
+	@if [ -z "$(SECRET_ARN)" ]; then echo "Usage: make deploy SECRET_ARN=arn:..."; exit 1; fi
 	sam deploy \
 		--stack-name $(STACK_NAME) \
 		--region $(REGION) \
 		--capabilities CAPABILITY_IAM \
-		--parameter-overrides RotationStrategy=$(STRATEGY) \
+		--parameter-overrides RotationStrategy=$(STRATEGY) SecretArn=$(SECRET_ARN) \
 		--resolve-s3
 
 invoke:
