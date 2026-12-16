@@ -69,14 +69,9 @@ make install
 # Run tests
 make test
 
-# Build and deploy to AWS
-make deploy STACK_NAME=vaultkey-prod REGION=us-east-1
-
-# Schedule a secret for rotation
-aws events put-rule \
-  --name rotate-my-db-secret \
-  --schedule-expression "rate(30 days)" \
-  --state ENABLED
+# Build and deploy to AWS. The schedule rotates the secret named here.
+make deploy STACK_NAME=vaultkey-prod REGION=us-east-1 \
+  SECRET_ARN=arn:aws:secretsmanager:us-east-1:123456789012:secret:my-db-secret
 
 # Invoke manually
 make invoke SECRET_ARN=arn:aws:secretsmanager:us-east-1:123456789012:secret:my-db-secret
