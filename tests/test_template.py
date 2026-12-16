@@ -36,3 +36,13 @@ def test_policy_allows_every_secrets_manager_call_the_engine_makes():
     allowed = set(re.findall(r"^\s*-\s*(secretsmanager:\w+)\s*$", _text(), re.M))
     assert needed, "expected the engine to call Secrets Manager"
     assert needed <= allowed, f"missing in template policy: {sorted(needed - allowed)}"
+
+
+def test_schedule_sends_a_secret_arn_to_the_handler():
+    # EventBridge's own scheduled event has no secret_arn, so the handler would
+    # answer 400 on every run unless the schedule carries one as its Input.
+    text = _text()
+    event = text.split("ScheduledRotation:", 1)[1].split("\n\n", 1)[0]
+    match = re.search(r"^\s*Input:\s*(.+)$", event, re.M)
+    assert match, "the schedule event has no Input"
+    assert "secret_arn" in match.group(1)
